@@ -10,7 +10,7 @@ const context={console,Date,JSON,Math,Set,Map,Array,Object,Number,String,setTime
  createElement:()=>({addEventListener(){},hidden:true}),body:{appendChild(){}},addEventListener:(event,fn)=>handlers[event]=fn},
 };context.window=context;
 vm.createContext(context);
-vm.runInContext(fs.readFileSync(__dirname+'/../app/src/main/assets/receipt-parser.js','utf8'),context);
+for(const f of ['hangul.js','receipt-parser.js','clova-receipt.js'])vm.runInContext(fs.readFileSync(__dirname+'/../app/src/main/assets/'+f,'utf8'),context);
 vm.runInContext(fs.readFileSync(__dirname+'/../app/src/main/assets/app.js','utf8'),context);
 assert.match(root.innerHTML,/카테고리별 지출/);
 function words(){return [

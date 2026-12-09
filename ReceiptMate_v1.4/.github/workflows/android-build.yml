@@ -24,5 +24,5 @@ jobs:
         run: gradle --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ReceiptMate-v1.3-debug
+          name: ReceiptMate-v1.4-debug
           path: app/build/outputs/apk/debug/app-debug.apk

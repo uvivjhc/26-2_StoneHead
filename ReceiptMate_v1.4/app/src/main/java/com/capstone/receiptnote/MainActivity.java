@@ -12,7 +12,6 @@ import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -24,6 +23,7 @@ import android.webkit.WebViewClient;
 import android.view.View;
 import androidx.core.content.FileProvider;
 import androidx.exifinterface.media.ExifInterface;
+import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanner;
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions;
@@ -32,32 +32,41 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import com.google.mlkit.vision.text.TextRecognizer;
 import org.json.JSONObject;
 import org.json.JSONArray;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Offline OCR on Android: emits each ML Kit Text.Element with a precise bounding box. */
+/**
+ * On-device OCR (ML Kit Korean v2, several image passes) + optional CLOVA OCR receipt API.
+ * Emits each ML Kit Text.Element with its bounding box and confidence to receipt-parser.js.
+ */
 public final class MainActivity extends Activity {
     private static final int CAMERA=501,GALLERY=502,DOC_SCAN=503;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private WebView web;
     private Bitmap working;
     private File cameraFile;
-    private TextRecognizer korean,latin;
+    /** Rectified image of the last on-device OCR; reused for CLOVA so the user is not asked to re-crop. */
+    private Bitmap lastPrepared;
+    private TextRecognizer korean;
     private ReceiptDatabase database;
-    private boolean busy=false;
+    private ClovaService clova;
+    private volatile boolean busy=false;
+    /** Laplacian-variance focus score below which the scan page suggests retaking the photo. */
+    private static final double BLUR_THRESHOLD=40;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         database=new ReceiptDatabase(this);
+        clova=new ClovaService(this);
+        // The Korean model also reads Latin letters/digits, so the separate Latin pass of v1.3 was removed.
         korean=TextRecognition.getClient(new KoreanTextRecognizerOptions.Builder().build());
-        latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         getWindow().setStatusBarColor(Color.rgb(247,246,255));
         getWindow().setNavigationBarColor(Color.WHITE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -133,15 +142,19 @@ public final class MainActivity extends Activity {
                 Bitmap loaded=corrected?raw:ReceiptImageEnhancer.autoFlatten(raw);
                 final boolean geometryCorrected=corrected||loaded!=raw;
                 if(raw!=loaded&&!raw.isRecycled())raw.recycle();
+                double sharp=ReceiptImageEnhancer.sharpness(loaded);
+                JSONObject quality=new JSONObject();quality.put("sharpness",Math.round(sharp));quality.put("blurry",sharp<BLUR_THRESHOLD);
                 Bitmap preview=resize(loaded,1000);
                 ByteArrayOutputStream out=new ByteArrayOutputStream();preview.compress(Bitmap.CompressFormat.JPEG,78,out);
                 String base64=android.util.Base64.encodeToString(out.toByteArray(),android.util.Base64.NO_WRAP);
                 String data="data:image/jpeg;base64,"+base64;
                 if(preview!=loaded)preview.recycle();
                 runOnUiThread(()->{
+                    if(lastPrepared!=null&&lastPrepared!=working&&!lastPrepared.isRecycled())lastPrepared.recycle();
+                    lastPrepared=null; // never send a previous receipt to CLOVA
                     if(working!=null&&working!=loaded&&!working.isRecycled())working.recycle();
                     working=loaded;
-                    js("App.onImageReady("+JSONObject.quote(data)+","+geometryCorrected+");");
+                    js("App.onImageReady("+JSONObject.quote(data)+","+geometryCorrected+","+quality+");");
                 });
             }catch(Exception | OutOfMemoryError e){error("이미지 처리 실패: "+e.getMessage());}
         });
@@ -202,65 +215,107 @@ public final class MainActivity extends Activity {
         Bitmap dst=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(dst);canvas.drawColor(Color.WHITE);
         canvas.drawBitmap(image,m,new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));return dst;
     }
-    private static JSONArray elementBoxes(Text t){
-        JSONArray out=new JSONArray();if(t==null)return out;
-        for(Text.TextBlock block:t.getTextBlocks())for(Text.Line line:block.getLines()){
-            if(line.getElements().isEmpty()){Rect rect=line.getBoundingBox();addBox(out,line.getText(),rect,line.getAngle(),line.getConfidence());}
-            else for(Text.Element e:line.getElements())addBox(out,e.getText(),e.getBoundingBox(),line.getAngle(),e.getConfidence());
-        }
-        return out;
+    private void progress(String message,int percent){js("App.onProgress("+JSONObject.quote(message)+","+percent+");");}
+    private static JSONObject candidate(String source,String text,JSONArray elements)throws Exception{
+        JSONObject o=new JSONObject();o.put("source",source);o.put("text",text);o.put("elements",elements);return o;
     }
-    private static void addBox(JSONArray out,String text,Rect rect,float angle,float confidence){
-        if(rect==null||text==null||text.trim().isEmpty())return;
-        try{JSONObject o=new JSONObject();o.put("text",text);o.put("x",rect.left);o.put("y",rect.top);
-            o.put("w",rect.width());o.put("h",rect.height());o.put("angle",angle);o.put("confidence",confidence);out.put(o);
-        }catch(Exception ignored){}
-    }
+    /**
+     * Multi-pass on-device OCR. Every pass produces element boxes in the coordinates of the
+     * same rectified image, so receipt-parser.js can vote row by row between passes.
+     *  1. 원본                 : the whole image (also measures text line height)
+     *  2. 원본 확대 분할        : overlapping strips enlarged to ~30px line height
+     *  3. 그림자 제거 확대 분할  : (정밀 인식) background-normalized strips
+     *  4. 적응형 이진화 확대 분할: (정밀 인식) faded thermal print
+     */
     private void recognize(String crop,boolean detailed){
         if(busy)return;
         if(working==null||working.isRecycled()){error("영수증 이미지를 먼저 선택해 주세요.");return;}
-        busy=true;js("App.onProgress('영수증 표 위치를 분석하고 있어요…',14);");
+        busy=true;progress("영수증 원근을 보정하고 있어요…",8);
         executor.execute(()->{
+            Bitmap prepared=null;boolean kept=false;long started=System.currentTimeMillis();
             try{
-                Bitmap prepared=rectify(working,crop);
-                runOnUiThread(()->korean.process(InputImage.fromBitmap(prepared,0))
-                    .addOnSuccessListener(original->nextPass(prepared,original,detailed))
-                    .addOnFailureListener(e->{busy=false;error("한국어 OCR 오류: "+e.getMessage());if(prepared!=working&&!prepared.isRecycled())prepared.recycle();}));
-            }catch(Exception | OutOfMemoryError e){busy=false;error("원근 보정 오류: "+e.getMessage());}
+                prepared=rectify(working,crop);
+                progress("기기 OCR: 전체 인식 중…",15);
+                Text full=Tasks.await(korean.process(InputImage.fromBitmap(prepared,0)));
+                float lineHeight=TiledOcr.medianLineHeight(full);
+                JSONArray candidates=new JSONArray();
+                candidates.put(candidate("원본",full.getText(),TiledOcr.elements(full)));
+                int passes=detailed?3:1;final int[] pass={0};
+                TiledOcr.Progress p=(i,n)->progress("기기 OCR: 확대 분할 인식 "+(pass[0]+1)+"/"+passes+" ("+(i+1)+"/"+n+")",
+                        20+Math.round(70f*(pass[0]+(i+1f)/n)/passes));
+                JSONObject tiles=TiledOcr.run(korean,prepared,lineHeight,p);
+                // A short, already large receipt gives the same image twice: do not double-count it in the vote.
+                if(tiles.getInt("strips")>1||tiles.getDouble("scale")>1.01)
+                    candidates.put(candidate("원본 확대 분할",tiles.getString("text"),tiles.getJSONArray("elements")));
+                if(detailed){
+                    Bitmap shadow=null,binary=null;
+                    try{
+                        pass[0]=1;
+                        try{shadow=ReceiptImageEnhancer.removeShadow(prepared);}catch(LinkageError ignored){}
+                        if(shadow==null)shadow=contrast(prepared);
+                        JSONObject s=TiledOcr.run(korean,shadow,lineHeight,p);
+                        candidates.put(candidate("그림자 제거 확대 분할",s.getString("text"),s.getJSONArray("elements")));
+                        pass[0]=2;
+                        try{binary=ReceiptImageEnhancer.binarize(shadow,lineHeight);}catch(LinkageError ignored){}
+                        if(binary!=null){
+                            JSONObject b=TiledOcr.run(korean,binary,lineHeight,p);
+                            candidates.put(candidate("적응형 이진화 확대 분할",b.getString("text"),b.getJSONArray("elements")));
+                        }
+                    }catch(OutOfMemoryError oom){/* keep the passes that already finished */}
+                    finally{
+                        if(shadow!=null&&shadow!=prepared&&!shadow.isRecycled())shadow.recycle();
+                        if(binary!=null&&!binary.isRecycled())binary.recycle();
+                    }
+                }
+                JSONObject data=new JSONObject();
+                data.put("candidates",candidates);data.put("lineHeight",lineHeight);
+                data.put("tileScale",tiles.getDouble("scale"));data.put("elapsedMs",System.currentTimeMillis()-started);
+                data.put("clova",clova.status());
+                Bitmap result=prepared;kept=true;
+                runOnUiThread(()->{
+                    if(lastPrepared!=null&&lastPrepared!=result&&lastPrepared!=working&&!lastPrepared.isRecycled())lastPrepared.recycle();
+                    lastPrepared=result;
+                    busy=false;
+                    js("App.onOcrComplete("+data+");");
+                });
+            }catch(Exception | OutOfMemoryError e){
+                busy=false;
+                Throwable cause=e.getCause()!=null?e.getCause():e;
+                error((prepared==null?"원근 보정 오류: ":"한국어 OCR 오류: ")+cause.getMessage());
+            }finally{
+                if(!kept&&prepared!=null&&prepared!=working&&!prepared.isRecycled())prepared.recycle();
+            }
         });
     }
-    private void nextPass(Bitmap prepared,Text original,boolean detailed){
-        if(!detailed){complete(prepared,original,null);return;}
-        js("App.onProgress('문자를 보정하고 위치를 비교하고 있어요…',58);");
+    /** Sends the last rectified receipt image to CLOVA OCR. Quota is checked/reserved in ClovaService. */
+    private void recognizeWithClova(){
+        if(busy)return;
+        Bitmap source=lastPrepared;
+        if(source==null||source.isRecycled()){clovaError("먼저 영수증을 기기 OCR로 분석해 주세요.");return;}
+        if(!clova.isConfigured()){clovaError("더보기 > CLOVA OCR 설정에서 Invoke URL을 입력해 주세요.");return;}
+        if(!clova.reserve()){clovaError("이번 달 CLOVA OCR 사용 한도를 모두 사용했습니다.");return;}
+        busy=true;progress("CLOVA OCR 서버에 영수증을 보내고 있어요…",40);
         executor.execute(()->{
-            Bitmap corrected=null;
-            try{corrected=ReceiptImageEnhancer.clahe(prepared);}
-            catch(Exception | LinkageError | OutOfMemoryError ignored){}
-            if(corrected==null||corrected==prepared)try{corrected=contrast(prepared);}catch(Exception | OutOfMemoryError ignored){}
-            if(corrected==null){runOnUiThread(()->complete(prepared,original,null));return;}
-            Bitmap finalCorrected=corrected;
-            runOnUiThread(()->korean.process(InputImage.fromBitmap(finalCorrected,0))
-                .addOnSuccessListener(enhanced->{if(!finalCorrected.isRecycled())finalCorrected.recycle();complete(prepared,original,enhanced);})
-                .addOnFailureListener(e->{if(!finalCorrected.isRecycled())finalCorrected.recycle();complete(prepared,original,null);}));
+            boolean billed=false;
+            try{
+                Bitmap upload=resize(source,2400);
+                ByteArrayOutputStream out=new ByteArrayOutputStream();upload.compress(Bitmap.CompressFormat.JPEG,90,out);
+                if(upload!=source)upload.recycle();
+                ClovaService.Response r=clova.recognize(out.toByteArray());
+                if(r.code==200){
+                    billed=true;
+                    js("App.onClovaComplete("+JSONObject.quote(r.body)+","+clova.status()+");");
+                }else clovaError(ClovaService.errorMessage(r));
+            }catch(Exception | OutOfMemoryError e){clovaError("CLOVA OCR 연결 실패: "+e.getMessage());}
+            finally{if(!billed)clova.refund();busy=false;}
         });
     }
-    private void complete(Bitmap prepared,Text original,Text enhanced){
-        js("App.onProgress('영문 상호명 보완 확인 중…',82);");
-        latin.process(InputImage.fromBitmap(prepared,0))
-            .addOnSuccessListener(english->sendResults(prepared,original,enhanced,english.getText()))
-            .addOnFailureListener(e->sendResults(prepared,original,enhanced,""));
-    }
-    private void sendResults(Bitmap prepared,Text original,Text enhanced,String englishText){
-        try{
-            JSONObject data=new JSONObject();JSONArray candidates=new JSONArray();
-            JSONObject a=new JSONObject();a.put("source","한국어 원본");a.put("text",original.getText());a.put("elements",elementBoxes(original));candidates.put(a);
-            if(enhanced!=null){JSONObject b=new JSONObject();b.put("source","명암 보정");b.put("text",enhanced.getText());b.put("elements",elementBoxes(enhanced));candidates.put(b);}
-            data.put("candidates",candidates);
-            // Latin is used for store-name fallback only, not the item table.
-            data.put("englishText",englishText);
-            js("App.onOcrComplete("+data.toString()+");");
-        }catch(Exception e){error("OCR 결과를 표시할 수 없습니다: "+e.getMessage());}
-        finally{busy=false;if(prepared!=working&&!prepared.isRecycled())prepared.recycle();}
+    private void clovaError(String message){js("App.onClovaError("+JSONObject.quote(message)+","+clova.status()+");");}
+    /** Evaluation dumps: Android/data/com.capstone.receiptnote/files/ocr-dumps/ (copy via USB). */
+    private File dumpDir(){File d=getExternalFilesDir("ocr-dumps");if(d!=null&&!d.exists())d.mkdirs();return d;}
+    private static String safeName(String name){
+        if(name==null||!name.matches("[A-Za-z0-9._-]{1,80}")||name.contains(".."))throw new IllegalArgumentException("잘못된 파일 이름");
+        return name;
     }
     public final class Bridge {
         @JavascriptInterface public String getRecords(){return database.getRecords();}
@@ -271,15 +326,32 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void openGallery(){runOnUiThread(MainActivity.this::openGallery);}
         @JavascriptInterface public void startOcr(String crop,boolean detailed){runOnUiThread(()->MainActivity.this.recognize(crop,detailed));}
         @JavascriptInterface public void clearImage(){runOnUiThread(()->{
-            if(busy)return;if(working!=null&&!working.isRecycled())working.recycle();working=null;
+            if(busy)return;
+            if(lastPrepared!=null&&lastPrepared!=working&&!lastPrepared.isRecycled())lastPrepared.recycle();lastPrepared=null;
+            if(working!=null&&!working.isRecycled())working.recycle();working=null;
             if(cameraFile!=null&&cameraFile.exists())cameraFile.delete();cameraFile=null;
         });}
+        @JavascriptInterface public String getClovaStatus(){return clova.status().toString();}
+        @JavascriptInterface public String saveClovaSettings(String json){return clova.save(json).toString();}
+        @JavascriptInterface public void startClovaOcr(){runOnUiThread(MainActivity.this::recognizeWithClova);}
+        @JavascriptInterface public String saveDump(String name,String json){
+            try{File dir=dumpDir();if(dir==null)return "";File f=new File(dir,safeName(name));
+                try(FileOutputStream out=new FileOutputStream(f)){out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                return f.getAbsolutePath();}catch(Exception e){return "";}
+        }
+        @JavascriptInterface public String saveDumpImage(String name){
+            Bitmap b=lastPrepared;if(b==null||b.isRecycled())return "";
+            try{File dir=dumpDir();if(dir==null)return "";File f=new File(dir,safeName(name));
+                try(FileOutputStream out=new FileOutputStream(f)){b.compress(Bitmap.CompressFormat.JPEG,92,out);}
+                return f.getAbsolutePath();}catch(Exception e){return "";}
+        }
         @JavascriptInterface public int getBudget(){return getSharedPreferences("receipt_settings",MODE_PRIVATE).getInt("budget",400000);}
         @JavascriptInterface public void setBudget(int value){getSharedPreferences("receipt_settings",MODE_PRIVATE).edit().putInt("budget",Math.max(0,value)).apply();}
     }
     @Override public void onBackPressed(){js("App.back();");}
     @Override public void onDestroy(){
-        executor.shutdownNow();if(korean!=null)korean.close();if(latin!=null)latin.close();
+        executor.shutdownNow();if(korean!=null)korean.close();
+        if(lastPrepared!=null&&lastPrepared!=working&&!lastPrepared.isRecycled())lastPrepared.recycle();
         if(working!=null&&!working.isRecycled())working.recycle();
         if(web!=null){web.removeJavascriptInterface("Android");web.destroy();web=null;}
         if(database!=null)database.close();super.onDestroy();

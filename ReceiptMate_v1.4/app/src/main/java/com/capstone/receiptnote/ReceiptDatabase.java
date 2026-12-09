@@ -61,7 +61,7 @@ public final class ReceiptDatabase extends SQLiteOpenHelper {
                     amount<0||amount>1000000000L)throw new IllegalArgumentException("상품명·수량·단가·금액을 확인하세요.");
             JSONObject item=new JSONObject();
             item.put("name",name);item.put("qty",qty);item.put("unitPrice",unit);
-            item.put("price",amount);item.put("source","ocr".equals(a.optString("source"))?"ocr":"manual");
+            item.put("price",amount);String src=a.optString("source");item.put("source","ocr".equals(src)||"clova".equals(src)?src:"manual");
             item.put("needsReview",a.optBoolean("needsReview",false));
             normalized.put(item);
         }

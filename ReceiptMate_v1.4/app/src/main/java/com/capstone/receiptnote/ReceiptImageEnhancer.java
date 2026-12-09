@@ -36,6 +36,65 @@ public final class ReceiptImageEnhancer {
         }catch(RuntimeException | LinkageError | OutOfMemoryError e){Log.w("ReceiptMate","CLAHE failed",e);return input;}
         finally{if(c!=null)c.collectGarbage();rgba.release();gray.release();dst.release();out.release();}
     }
+    /**
+     * Removes uneven lighting / shadows: background (estimated by dilate + median blur)
+     * is divided out so thermal-print strokes keep the same contrast across the receipt.
+     * Returns null when OpenCV is unavailable.
+     */
+    public static Bitmap removeShadow(Bitmap input){
+        if(!available())return null;
+        Mat rgba=new Mat(),gray=new Mat(),bg=new Mat(),norm=new Mat(),out=new Mat(),kernel=null;
+        try{
+            Utils.bitmapToMat(input,rgba);Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY);
+            kernel=Imgproc.getStructuringElement(Imgproc.MORPH_RECT,new Size(7,7));
+            Imgproc.dilate(gray,bg,kernel);
+            int k=odd(Math.max(15,Math.min(61,Math.min(input.getWidth(),input.getHeight())/25)));
+            Imgproc.medianBlur(bg,bg,k);
+            Core.divide(gray,bg,norm,255.0);
+            Core.normalize(norm,norm,0,255,Core.NORM_MINMAX);
+            Imgproc.cvtColor(norm,out,Imgproc.COLOR_GRAY2RGBA);
+            Bitmap result=Bitmap.createBitmap(input.getWidth(),input.getHeight(),Bitmap.Config.ARGB_8888);Utils.matToBitmap(out,result);return result;
+        }catch(RuntimeException | LinkageError | OutOfMemoryError e){Log.w("ReceiptMate","shadow removal failed",e);return null;}
+        finally{rgba.release();gray.release();bg.release();norm.release();out.release();if(kernel!=null)kernel.release();}
+    }
+    /**
+     * Local (adaptive) binarization for faded thermal paper. lineHeight is the median
+     * text-line height in pixels from the first OCR pass (0 if unknown).
+     */
+    public static Bitmap binarize(Bitmap input,float lineHeight){
+        if(!available())return null;
+        Mat rgba=new Mat(),gray=new Mat(),bin=new Mat(),out=new Mat();
+        try{
+            Utils.bitmapToMat(input,rgba);Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY);
+            int block=odd(Math.max(15,Math.min(75,Math.round(lineHeight>0?lineHeight*1.6f:input.getWidth()/30f))));
+            Imgproc.adaptiveThreshold(gray,bin,255,Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,Imgproc.THRESH_BINARY,block,12);
+            Imgproc.medianBlur(bin,bin,3);
+            Imgproc.cvtColor(bin,out,Imgproc.COLOR_GRAY2RGBA);
+            Bitmap result=Bitmap.createBitmap(input.getWidth(),input.getHeight(),Bitmap.Config.ARGB_8888);Utils.matToBitmap(out,result);return result;
+        }catch(RuntimeException | LinkageError | OutOfMemoryError e){Log.w("ReceiptMate","binarize failed",e);return null;}
+        finally{rgba.release();gray.release();bin.release();out.release();}
+    }
+    private static int odd(int n){return n%2==0?n+1:n;}
+    /**
+     * Focus score: variance of the Laplacian on a 800px-wide grayscale copy (pure Java,
+     * works without OpenCV). Higher = sharper. Typical blurry photos score below ~40,
+     * but the threshold should be tuned with real receipts (see README).
+     */
+    public static double sharpness(Bitmap input){
+        int w=Math.min(800,input.getWidth());int h=Math.max(1,Math.round(input.getHeight()*(w/(float)input.getWidth())));
+        Bitmap small=w==input.getWidth()?input:Bitmap.createScaledBitmap(input,w,h,true);
+        try{
+            int[] px=new int[w*h];small.getPixels(px,0,w,0,0,w,h);
+            int[] g=new int[w*h];
+            for(int i=0;i<px.length;i++){int c=px[i];g[i]=(((c>>16)&255)*299+((c>>8)&255)*587+(c&255)*114)/1000;}
+            double sum=0,sq=0;long n=0;
+            for(int y=1;y<h-1;y++)for(int x=1;x<w-1;x++){
+                int i=y*w+x;int lap=g[i-1]+g[i+1]+g[i-w]+g[i+w]-4*g[i];
+                sum+=lap;sq+=(double)lap*lap;n++;
+            }
+            if(n==0)return 0;double mean=sum/n;return sq/n-mean*mean;
+        }finally{if(small!=input)small.recycle();}
+    }
     /** Detect dominant paper quadrilateral. False positives are conservatively rejected. */
     public static Bitmap autoFlatten(Bitmap input){
         if(!available())return input;

@@ -7,3 +7,8 @@
 >codeonthego 실행 > open> 프로젝트 클릭
 
 #android studio
+
+## 버전
+- `ReceiptMate_v1.4/` (최신): 한글 인식 정확도 개선(확대 분할·다중 패스 투표·자모 교정) + CLOVA OCR 연동 및 남은 횟수 알림. 자세한 내용은 `ReceiptMate_v1.4/README.md`
+- `ReceiptMate_v1.4.zip`: 위 폴더의 압축본 (Code on the Go용)
+- `ReceiptMate_CodeOnTheGo.zip`: 이전 버전
