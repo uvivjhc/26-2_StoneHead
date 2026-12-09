@@ -1,0 +1,5 @@
+#!/bin/sh
+# The Gradle wrapper JAR is not distributed in this archive; see README.
+if command -v gradle >/dev/null 2>&1; then exec gradle "$@"; fi
+echo 'Install Gradle 8.13 or generate the standard Gradle wrapper using Android Studio.' >&2
+exit 127
