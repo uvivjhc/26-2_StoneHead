@@ -68,7 +68,9 @@ CLOVA OCR 응답은 남은 호출 수를 알려주지 않습니다. 그래서 �
 
 1. `ReceiptMate_v1.4` 폴더를 Android Studio로 엽니다(`settings.gradle`이 보이는 폴더).
 2. **Android SDK Platform 36**, JDK 17. Gradle은 **AGP 8.13.2 + Gradle 8.13**.
-3. `gradle-wrapper.jar`가 없습니다. Gradle CLI가 있으면 `gradle wrapper --gradle-version 8.13`, 아니면 Android Studio의 로컬 Gradle 8.13을 지정하세요.
+3. **Gradle Wrapper 포함**(`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`). Gradle을 따로 설치할 필요 없이 처음 실행할 때 Gradle 8.13을 자동으로 내려받습니다.
+   - 명령줄 빌드: `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`) → `app/build/outputs/apk/debug/app-debug.apk`
+   - Android Studio: Settings → Build Tools → Gradle → *Gradle Wrapper* 사용(기본값)
 4. 실제 기기에서 Run. ML Kit 한국어 모델과 OpenCV는 처음 빌드할 때 내려받습니다.
 5. 인터넷 권한(`INTERNET`)이 추가되었습니다(CLOVA 전용).
 
