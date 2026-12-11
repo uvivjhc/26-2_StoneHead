@@ -1,0 +1,27 @@
+{
+  "version": "V2",
+  "requestId": "test-request",
+  "timestamp": 1764000000000,
+  "images": [{
+    "uid": "mock",
+    "name": "receipt",
+    "inferResult": "SUCCESS",
+    "message": "SUCCESS",
+    "receipt": {
+      "meta": {"estimatedLanguage": "ko"},
+      "result": {
+        "storeInfo": {"name": {"text": "CU 관악점", "formatted": {"value": "CU 관악점"}, "confidenceScore": 0.98}},
+        "paymentInfo": {"date": {"text": "2026/11/20", "formatted": {"year": "2026", "month": "11", "day": "20"}}},
+        "subResults": [{"items": [
+          {"name": {"text": "삼각김밥", "formatted": {"value": "삼각김밥"}, "confidenceScore": 0.97},
+           "count": {"text": "2", "formatted": {"value": "2"}},
+           "price": {"price": {"text": "3,400", "formatted": {"value": "3400"}}, "unitPrice": {"text": "1,700", "formatted": {"value": "1700"}}}},
+          {"name": {"text": "바나나우유", "formatted": {"value": "바나나우유"}, "confidenceScore": 0.95},
+           "count": {"text": "1", "formatted": {"value": "1"}},
+           "price": {"price": {"text": "1,800", "formatted": {"value": "1800"}}, "unitPrice": {"text": "1,800", "formatted": {"value": "1800"}}}}
+        ]}],
+        "totalPrice": {"price": {"text": "5,200", "formatted": {"value": "5200"}}}
+      }
+    }
+  }]
+}

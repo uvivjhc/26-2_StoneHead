@@ -8,9 +8,12 @@
 
 #android studio
 
+## 버전
+- `ReceiptMate_v1.4/` (최신): 한글 인식 정확도 개선(확대 분할·다중 패스 투표·자모 교정) + CLOVA OCR 연동 및 남은 횟수 알림. 자세한 내용은 `ReceiptMate_v1.4/README.md`
+- `ReceiptMate_v1.4.zip`: 위 폴더의 압축본 (AGP 8.13.2 + Gradle 8.13 Wrapper 포함, Android Studio 권장)
+- `ReceiptMate_CodeOnTheGo.zip`: **v1.4와 같은 앱 소스**를 Code on the Go 기본 툴체인(AGP 9.3.1 + Gradle 9.6.1)에 맞춘 압축본. 압축을 풀면 `ReceiptMate_CodeOnTheGo` 폴더가 생깁니다.
+  CLOVA OCR 키는 앱의 **더보기 → CLOVA OCR 설정**에서 입력합니다(빌드 전 설정 파일 불필요).
+
 ## 변경 이력
-### v1.1.0 — 한글 인식 개선 (네이버 CLOVA OCR 적용)
-- OCR 엔진을 Google ML Kit(온디바이스)에서 **네이버 클라우드 CLOVA OCR (General OCR V2)** 로 교체
-- 빌드 전 `ReceiptMate_CodeOnTheGo/clova.properties.example`을 `clova.properties`로 복사하고
-  `CLOVA_OCR_INVOKE_URL`, `CLOVA_OCR_SECRET` 값을 입력해야 OCR이 동작함 (Secret Key는 깃허브에 올리지 말 것)
-- 인터넷 연결 필요 (`INTERNET` 권한 추가), 정밀 인식 사용 시 영수증 1장당 API 2회 호출
+- v1.4.0: 확대 분할 OCR, 다중 패스 투표, 자모 교정, CLOVA 영수증 OCR 연동(남은 횟수 알림), 정확도 평가 도구
+- v1.1.0: CLOVA General OCR로 엔진 교체 시도 (v1.4의 기기 OCR + CLOVA 영수증 OCR 방식으로 대체됨)

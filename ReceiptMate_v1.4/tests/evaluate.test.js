@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict');
+const {evaluate}=require('../tools/evaluate-ocr');
+const r=evaluate(__dirname+'/eval-sample');
+const d=r.pipelines['기기'],h=r.pipelines['하이브리드'],c=r.pipelines['CLOVA'];
+assert.equal(d.receipts,2);assert.equal(c.receipts,1);
+assert.ok(d.fieldAccuracy<0.9,'device alone misses receipt r2');
+assert.equal(h.charAccuracy,1);assert.equal(h.fieldAccuracy,1);assert.equal(h.f1,1);
+assert.equal(h.clovaCalls,1,'hybrid calls CLOVA only for the uncertain receipt');
+assert.deepEqual(r.perReceipt.map(x=>[x.id,x.usedClova]),[['r1',false],['r2',true]]);
+console.log('PASS: evaluation tool (CER, field accuracy, P/R/F1, hybrid CLOVA policy)');

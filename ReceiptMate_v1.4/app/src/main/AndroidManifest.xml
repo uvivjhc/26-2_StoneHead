@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <!-- CLOVA OCR (선택 기능) 호출에만 사용. 기본 인식은 기기 안에서 처리됩니다. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="영수증 가계부" android:allowBackup="false" android:theme="@style/AppTheme" android:usesCleartextTraffic="false" android:icon="@drawable/app_icon">
+    <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+    </provider>
+    <activity android:name=".MainActivity" android:exported="true" android:configChanges="keyboardHidden|orientation|screenSize">
+      <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+    </activity>
+  </application>
+</manifest>
